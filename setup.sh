@@ -242,6 +242,96 @@ install_oh_my_zsh() {
     fi
 }
 
+# Terminals re-wrap long lines when the window is resized. A right prompt makes the prompt line as wide
+# as the window, so it wraps and zsh redraws the prompt on the wrong row, leaving extra lines behind or
+# erasing output. To avoid that, hide the right prompt during a resize and shorten the left one as the
+# window narrows.
+# See "Horrific mess when resizing terminal window" in the Powerlevel10k README.
+# The override lives in ~/.zshrc, after ~/.p10k.zsh is sourced, so it survives `p10k configure`.
+configure_p10k_resize_fix() {
+    local marker="# Powerlevel10k: avoid extra lines when resizing the terminal"
+
+    if grep -Fq "$marker" ~/.zshrc 2>/dev/null; then
+        info "Powerlevel10k resize fix already configured."
+        return
+    fi
+
+    # The wizard normally adds this line, but it must come before the override. The wizard won't duplicate it.
+    if ! grep -Eq '^[^#]*source[[:space:]].*\.p10k\.zsh' ~/.zshrc 2>/dev/null; then
+        printf '\n%s\n' '[[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh' >> ~/.zshrc
+    fi
+
+    printf '\n%s\n' "$marker" >> ~/.zshrc
+    cat >> ~/.zshrc <<'EOF'
+# by keeping the prompt narrower than the window, so it doesn't wrap. Past prompts lose their right side.
+if [[ -f ~/.p10k.zsh ]]; then
+  () {
+    emulate -L zsh
+    # _p9k__clm is the real window width; p10k overrides COLUMNS while drawing the prompt.
+    # Right side: shown from 80 columns, and only while the width is unchanged (hidden during a resize).
+    # Left side: below 80 columns no git status, below 60 only the current folder, below 30 only the prompt symbol.
+    local w='${_p9k__clm:-1024}' seg p val show
+    for seg in ${POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS:#newline} os_icon dir vcs; do
+      if (( $POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS[(Ie)$seg] )); then show="$w>=80&&$w==\${_prompt_settled_width:-0}"
+      elif [[ $seg == vcs ]]; then show="$w>=80"   # branch names can be long
+      else show="$w>=60"
+      fi
+      for p in POWERLEVEL9K_${(U)seg}_{CONTENT,VISUAL_IDENTIFIER}_EXPANSION \
+               ${parameters[(I)POWERLEVEL9K_${(U)seg}_*_(CONTENT|VISUAL_IDENTIFIER)_EXPANSION]}; do
+        if (( $+parameters[$p] )); then val=${(P)p}
+        elif [[ $p == *_CONTENT_EXPANSION ]]; then val='${P9K_CONTENT}'
+        else val='${P9K_VISUAL_IDENTIFIER}'
+        fi
+        val='${${$(('$show')):#0}:+'$val'}'
+        [[ $p == POWERLEVEL9K_DIR_*CONTENT_EXPANSION ]] && val+='${${$(('$w'>=30&&'$w'<60)):#0}:+%20>…>%1~%>>}'
+        typeset -g $p=$val
+      done
+    done
+
+    # Turn off auto-wrap while the width is changing. VS Code resizes in big jumps, so it may already be
+    # narrower than the prompt zsh is drawing, which would spill onto the next row. _prompt_settle undoes this.
+    p=POWERLEVEL9K_DIR_CONTENT_EXPANSION
+    typeset -g _prompt_wrap_off=$'%{\e[?7l%}'
+    typeset -g $p='${${$(('$w'==${_prompt_settled_width:-0})):#1}:+$_prompt_wrap_off}'${(P)p}
+  }
+
+  # Bring the right side back half a second after the last resize. A background process sends WINCH again,
+  # because timers set inside a trap don't wake the line editor.
+  zmodload zsh/datetime
+  autoload -Uz add-zsh-hook
+  typeset -gF _prompt_resized_at=0 _prompt_waiter_at=0
+  typeset -gi _prompt_last_width=COLUMNS _prompt_settled_width=COLUMNS
+  _prompt_settle() {
+    (( _prompt_settled_width )) || print -n '\e[?7h' >$TTY   # auto-wrap back on after a resize
+    _prompt_settled_width=COLUMNS _prompt_last_width=COLUMNS
+  }
+  TRAPWINCH() {
+    local -F now=EPOCHREALTIME
+    if (( COLUMNS != _prompt_last_width )); then
+      _prompt_last_width=COLUMNS _prompt_resized_at=now _prompt_settled_width=0
+    elif (( COLUMNS == _prompt_settled_width )); then
+      return 0
+    elif (( now - _prompt_resized_at >= 0.4 )); then
+      _prompt_settle
+      zle && zle .reset-prompt && zle -R
+      return 0
+    fi
+    (( now - _prompt_waiter_at < 0.45 )) && return 0   # a background process is still waiting
+    _prompt_waiter_at=now
+    { sleep 0.5; kill -WINCH $$ } </dev/null &>/dev/null &!
+    return 0
+  }
+  add-zsh-hook precmd _prompt_settle
+  add-zsh-hook preexec _prompt_settle
+
+  ZLE_RPROMPT_INDENT=3       # small gap at the right edge, for the first moment of a resize
+  setopt transient_rprompt   # remove the right side from past commands
+fi
+EOF
+
+    tools_installed+=("powerlevel10k resize fix=✅ Configured successfully")
+}
+
 install_themes_and_fonts() {
     print_section_header "Themes and Fonts"
 
@@ -262,6 +352,8 @@ install_themes_and_fonts() {
         echo "Moving on to other installations..."
         echo
     fi
+
+    configure_p10k_resize_fix
 
     # Install and configure Nerd Fonts
     if [ ! -f "$HOME/Library/Fonts/HackNerdFont-Regular.ttf" ]; then
