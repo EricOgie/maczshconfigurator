@@ -263,16 +263,17 @@ configure_p10k_resize_fix() {
 
     printf '\n%s\n' "$marker" >> ~/.zshrc
     cat >> ~/.zshrc <<'EOF'
-# by keeping the prompt narrower than the window, so it never wraps. Past prompts are shortened too.
+# by keeping the prompt narrower than the window, so it doesn't wrap. Past prompts lose their right side.
 if [[ -f ~/.p10k.zsh ]]; then
   () {
     emulate -L zsh
     # _p9k__clm is the real window width; p10k overrides COLUMNS while drawing the prompt.
     # Right side: shown from 80 columns, and only while the width is unchanged (hidden during a resize).
-    # Left side: below 60 columns only the current folder, below 30 only the prompt symbol.
+    # Left side: below 80 columns no git status, below 60 only the current folder, below 30 only the prompt symbol.
     local w='${_p9k__clm:-1024}' seg p val show
     for seg in ${POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS:#newline} os_icon dir vcs; do
       if (( $POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS[(Ie)$seg] )); then show="$w>=80&&$w==\${_prompt_settled_width:-0}"
+      elif [[ $seg == vcs ]]; then show="$w>=80"   # branch names can be long
       else show="$w>=60"
       fi
       for p in POWERLEVEL9K_${(U)seg}_{CONTENT,VISUAL_IDENTIFIER}_EXPANSION \
@@ -314,7 +315,6 @@ if [[ -f ~/.p10k.zsh ]]; then
   add-zsh-hook precmd _prompt_settle
 
   ZLE_RPROMPT_INDENT=3       # small gap at the right edge, for the first moment of a resize
-  POWERLEVEL9K_TRANSIENT_PROMPT=same-dir
   setopt transient_rprompt   # remove the right side from past commands
 fi
 EOF
