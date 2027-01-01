@@ -287,6 +287,12 @@ if [[ -f ~/.p10k.zsh ]]; then
         typeset -g $p=$val
       done
     done
+
+    # Turn off auto-wrap while the width is changing. VS Code resizes in big jumps, so it may already be
+    # narrower than the prompt zsh is drawing, which would spill onto the next row. _prompt_settle undoes this.
+    p=POWERLEVEL9K_DIR_CONTENT_EXPANSION
+    typeset -g _prompt_wrap_off=$'%{\e[?7l%}'
+    typeset -g $p='${${$(('$w'==${_prompt_settled_width:-0})):#1}:+$_prompt_wrap_off}'${(P)p}
   }
 
   # Bring the right side back half a second after the last resize. A background process sends WINCH again,
@@ -295,7 +301,10 @@ if [[ -f ~/.p10k.zsh ]]; then
   autoload -Uz add-zsh-hook
   typeset -gF _prompt_resized_at=0 _prompt_waiter_at=0
   typeset -gi _prompt_last_width=COLUMNS _prompt_settled_width=COLUMNS
-  _prompt_settle() { _prompt_settled_width=COLUMNS _prompt_last_width=COLUMNS }
+  _prompt_settle() {
+    (( _prompt_settled_width )) || print -n '\e[?7h' >$TTY   # auto-wrap back on after a resize
+    _prompt_settled_width=COLUMNS _prompt_last_width=COLUMNS
+  }
   TRAPWINCH() {
     local -F now=EPOCHREALTIME
     if (( COLUMNS != _prompt_last_width )); then
@@ -313,6 +322,7 @@ if [[ -f ~/.p10k.zsh ]]; then
     return 0
   }
   add-zsh-hook precmd _prompt_settle
+  add-zsh-hook preexec _prompt_settle
 
   ZLE_RPROMPT_INDENT=3       # small gap at the right edge, for the first moment of a resize
   setopt transient_rprompt   # remove the right side from past commands
